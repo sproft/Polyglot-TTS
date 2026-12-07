@@ -24,3 +24,10 @@ Standard-library Python only. Run the tests with:
 
     python3 -m unittest tests.test_polyglot -v
     python3 scripts/e2e.py
+
+## License
+
+MIT, see [LICENSE](LICENSE). Piper and its voices are separate projects with
+their own licenses. This repository ships no voices; the Piper app downloads
+them, and some are licensed for non-commercial use only, so check a voice's
+model card before using it commercially.
