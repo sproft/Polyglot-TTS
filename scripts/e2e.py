@@ -42,6 +42,8 @@ async def main():
         "voices": [
             {"name": "aki", "description": "Aki", "english_voice": "en_US-amy-medium",
              "japanese_voice": "ja_JP-hi_fi_captain-medium"},
+            {"name": "lukas", "description": "Lukas", "english_voice": "en_US-ryan-medium",
+             "german_voice": "de_DE-thorsten-high"},
         ],
     }))
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
@@ -73,8 +75,20 @@ async def main():
         types.append(event.type)
         if event.type == "synthesize-stopped":
             break
-    writer.close()
     print("events:", {t: types.count(t) for t in dict.fromkeys(types)})
+
+    # German: one marked reply and one where the agent forgot the marks.
+    for text in ("«Guten Morgen!» That means good morning.",
+                 "In German, you say Ich liebe dich. It means I love you."):
+        await pt.write_event(writer, pt.Event("synthesize", {"text": text, "voice": {"name": "lukas"}}))
+        types = []
+        while True:
+            event = await asyncio.wait_for(pt.read_event(reader), 10)
+            types.append(event.type)
+            if event.type == "audio-stop":
+                break
+        print("german events:", {t: types.count(t) for t in dict.fromkeys(types)})
+    writer.close()
 
     proc.terminate()
     rest = (await proc.stderr.read()).decode()

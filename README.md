@@ -2,11 +2,12 @@
 
 A Home Assistant app repository with one app, **Polyglot TTS**: a Wyoming
 text-to-speech router for language-teacher assistants. It splits mixed
-English/Japanese and English/Spanish replies into language runs, has the Piper
-app speak each run with a native voice, and returns one audio stream.
+English/Japanese, English/Spanish and English/German replies into language
+runs, has the Piper app speak each run with a native voice, and returns one
+audio stream.
 
 Without it, a single Piper voice reads Japanese as "Japanese letter" /
-"Chinese letter" and Spanish with English pronunciation.
+"Chinese letter" and Spanish or German with English pronunciation.
 
 ## Install
 

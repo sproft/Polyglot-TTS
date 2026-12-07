@@ -1,10 +1,11 @@
 name: Polyglot TTS
-version: "1.0.0"
+version: "1.1.0"
 slug: polyglot_tts
 url: https://github.com/sproft/Polyglot-TTS
 description: >-
-  Wyoming text-to-speech router that speaks mixed English/Japanese and
-  English/Spanish replies with a matching Piper voice per language.
+  Wyoming text-to-speech router that speaks mixed English/Japanese,
+  English/Spanish and English/German replies with a matching Piper voice per
+  language.
 arch:
   - amd64
   - aarch64
@@ -29,6 +30,10 @@ options:
       description: "Mateo: English + Spanish"
       english_voice: en_US-ryan-medium
       spanish_voice: es_ES-davefx-medium
+    - name: lukas
+      description: "Lukas: English + German"
+      english_voice: en_US-ryan-medium
+      german_voice: de_DE-thorsten-medium
 schema:
   piper_host: str
   piper_port: port
@@ -43,3 +48,5 @@ schema:
       japanese_speaker: int?
       spanish_voice: str?
       spanish_speaker: int?
+      german_voice: str?
+      german_speaker: int?

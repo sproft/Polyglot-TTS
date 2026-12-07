@@ -6,9 +6,12 @@ matching Piper voice over the Wyoming protocol, and the audio goes back to
 Home Assistant as one stream.
 
 - Japanese runs are found by Unicode script (kana, kanji, CJK punctuation).
-- Spanish runs are marked by the conversation agent with guillemets: «...».
-  If a reply carries no marks at all, sentences with Spanish-only characters
-  (¿ ¡ ñ or accented vowels) are treated as Spanish.
+- Spanish or German runs are marked by the conversation agent with
+  guillemets: «...». The marks mean the voice's Spanish or its German voice,
+  so a voice has one of the two.
+  If a text carries no marks at all, Spanish is guessed per sentence from
+  Spanish-only characters (¿ ¡ ñ or accented vowels), and German per word
+  from umlauts, ß and common German words.
 
 Standard library only, so the app image needs nothing beyond Python.
 """
@@ -24,7 +27,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 _LOGGER = logging.getLogger("polyglot_tts")
 
@@ -40,6 +43,7 @@ MAX_STREAM_BUFFER = 300  # characters; flush long run-on text at a soft break
 LANG_EN = "en"
 LANG_JA = "ja"
 LANG_ES = "es"
+LANG_DE = "de"
 
 
 # ---------------------------------------------------------------------------
@@ -112,18 +116,21 @@ class RouterVoice:
     english: VoiceRef
     japanese: VoiceRef | None = None
     spanish: VoiceRef | None = None
+    german: VoiceRef | None = None
 
     def voice_for(self, lang: str) -> VoiceRef:
         if lang == LANG_JA and self.japanese is not None:
             return self.japanese
         if lang == LANG_ES and self.spanish is not None:
             return self.spanish
+        if lang == LANG_DE and self.german is not None:
+            return self.german
         return self.english
 
     @property
     def languages(self) -> list[str]:
         langs = [self.english.language]
-        for ref in (self.japanese, self.spanish):
+        for ref in (self.japanese, self.spanish, self.german):
             if ref is not None and ref.language not in langs:
                 langs.append(ref.language)
         return langs
@@ -158,13 +165,21 @@ def settings_from_options(opts: dict) -> Settings:
         english = _voice_ref(item.get("english_voice"), item.get("english_speaker"))
         if english is None:
             raise ValueError(f"voice {item.get('name')!r} needs an english_voice")
+        spanish = _voice_ref(item.get("spanish_voice"), item.get("spanish_speaker"))
+        german = _voice_ref(item.get("german_voice"), item.get("german_speaker"))
+        if spanish is not None and german is not None:
+            raise ValueError(
+                f"voice {item.get('name')!r} has a spanish_voice and a german_voice; "
+                "« » marks can only mean one language, so set one of them"
+            )
         voices.append(
             RouterVoice(
                 name=str(item["name"]),
                 description=str(item.get("description") or item["name"]),
                 english=english,
                 japanese=_voice_ref(item.get("japanese_voice"), item.get("japanese_speaker")),
-                spanish=_voice_ref(item.get("spanish_voice"), item.get("spanish_speaker")),
+                spanish=spanish,
+                german=german,
             )
         )
     if not voices:
@@ -200,6 +215,37 @@ _JA = "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in _JA_RANGES)
 _JA_RUN = re.compile(f"[0-9]*[{_JA}](?:[{_JA}0-9]*[{_JA}])?[!?.,]*")
 _SPANISH_HINT = re.compile(r"[¿¡ñÑáéíóúÁÉÍÓÚü]")
 _FALLBACK_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+
+# Unmarked German (fallback only). A word is German if it has an umlaut or ß,
+# or is a common German word that is not also an English word. Next to German,
+# more words join: an ambiguous word with a German neighbour (Ich bin, das ist
+# gut), a capitalized word right after German (a noun: einen Hund), and one
+# unknown word between two German words of a sentence (Ich liebe dich), unless
+# it is a common English word (du and Sie).
+_GERMAN_CHARS = re.compile(r"[äöüßÄÖÜẞ]")
+_GERMAN_WORDS = frozenset(
+    """
+    aber abend auch auf aus bei beim bist bitte brot danke das dass dein deine dem
+    der des deutsch dich dir doch dort du ein eine einem einen einer eines es freut
+    gehe geht gern gerne gibt gute guten guter gutes habe haben hallo hast haus heute
+    hier hund ich ihr immer ist ja jetzt kaffee kann katze kein keine klar komme
+    lerne lernen mache machen mein meine mich mir mit morgen muss nach nacht nein
+    nicht nichts noch nur oder richtig sagen schon sehr sein sie sind spreche
+    sprechen trinke und uns unser verstehe viel viele vielen vom von wann warum
+    wasser weil wenn wer wie wiedersehen willkommen wir wird wo wohne zu zum zur
+    """.split()
+)
+_GERMAN_AMBIGUOUS = frozenset("am bin den die er gut hat im".split())
+_ENGLISH_WORDS = frozenset(
+    """
+    a an and are as at be but by for from he i if is it its means not of on or say
+    she that the then they this to try we with you your
+    """.split()
+)
+_WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*")
+_APOSTROPHE = re.compile(r"['’]")
+_SENTENCE_END = re.compile(r"[.!?;\n]")
+_TRAILING_PUNCT = re.compile(r"[^\w\s«»]+")
 _SPEAKABLE = re.compile(r"[^\W_]")  # any letter or digit, in any script
 _MARKDOWN = re.compile(r"[*#`_~]")
 
@@ -223,30 +269,116 @@ def split_japanese(text: str) -> list[Segment]:
     return segments
 
 
+def has_marks(text: str) -> bool:
+    return "«" in text or "»" in text
+
+
+def split_marked(text: str, marked_lang: str) -> list[Segment]:
+    """« opens a run in marked_lang, » closes it. An unclosed « runs to the
+    end; a stray » switches back to English."""
+    segments: list[Segment] = []
+    buf: list[str] = []
+    lang = LANG_EN
+    for char in text:
+        if char in "«»":
+            if buf:
+                segments.append(Segment(lang, "".join(buf)))
+                buf = []
+            lang = marked_lang if char == "«" else LANG_EN
+        else:
+            buf.append(char)
+    if buf:
+        segments.append(Segment(lang, "".join(buf)))
+    return segments
+
+
 def split_spanish(text: str) -> list[Segment]:
-    if "«" in text or "»" in text:
-        # Marked text: « opens Spanish, » closes it. An unclosed « runs to
-        # the end; a stray » switches back to English.
-        segments: list[Segment] = []
-        buf: list[str] = []
-        lang = LANG_EN
-        for char in text:
-            if char in "«»":
-                if buf:
-                    segments.append(Segment(lang, "".join(buf)))
-                    buf = []
-                lang = LANG_ES if char == "«" else LANG_EN
-            else:
-                buf.append(char)
-        if buf:
-            segments.append(Segment(lang, "".join(buf)))
-        return segments
+    if has_marks(text):
+        return split_marked(text, LANG_ES)
 
     # No marks anywhere: guess per sentence.
     return [
         Segment(LANG_ES if _SPANISH_HINT.search(sentence) else LANG_EN, sentence + " ")
         for sentence in _FALLBACK_SENTENCE.split(text)
     ]
+
+
+def split_german(text: str) -> list[Segment]:
+    if has_marks(text):
+        return split_marked(text, LANG_DE)
+    return guess_german(text)
+
+
+def _is_german_word(word: str) -> bool:
+    if _GERMAN_CHARS.search(word):
+        return True
+    if len(word) > 1 and word.isupper():
+        return False  # an acronym such as MIT
+    return _APOSTROPHE.split(word.lower(), maxsplit=1)[0] in _GERMAN_WORDS  # geht's
+
+
+def guess_german(text: str) -> list[Segment]:
+    """Find German runs in text that carries no « » marks."""
+    words = list(_WORD.finditer(text))
+    german = [_is_german_word(m.group()) for m in words]
+
+    def joined(a: int, b: int) -> bool:
+        # No sentence end between words a and b.
+        return not _SENTENCE_END.search(text, words[a].end(), words[b].start())
+
+    changed = True
+    while changed:
+        changed = False
+        for k, match in enumerate(words):
+            if german[k]:
+                continue
+            word = match.group()
+            prev_de = k > 0 and german[k - 1]
+            next_de = k + 1 < len(words) and german[k + 1]
+            if word.lower() in _GERMAN_AMBIGUOUS:
+                hit = (prev_de and joined(k - 1, k)) or (next_de and joined(k, k + 1))
+            else:
+                noun = (
+                    prev_de
+                    and len(word) > 1
+                    and word[0].isupper()
+                    and not word.isupper()
+                    and text[words[k - 1].end() : match.start()].isspace()
+                )
+                between = (
+                    prev_de
+                    and next_de
+                    and word.lower() not in _ENGLISH_WORDS
+                    and joined(k - 1, k + 1)
+                )
+                hit = noun or between
+            if hit:
+                german[k] = True
+                changed = True
+
+    segments: list[Segment] = []
+    pos = 0
+    k = 0
+    while k < len(words):
+        if not german[k]:
+            k += 1
+            continue
+        first = k
+        while k + 1 < len(words) and german[k + 1]:
+            k += 1
+        start = words[first].start()
+        end = words[k].end()
+        trail = _TRAILING_PUNCT.match(text, end)  # Wie geht es dir?
+        if trail:
+            end = trail.end()
+        if start > pos:
+            segments.append(Segment(LANG_EN, text[pos:start]))
+        segments.append(Segment(LANG_DE, text[start:end]))
+        pos = end
+        k += 1
+    if pos < len(text):
+        segments.append(Segment(LANG_EN, text[pos:]))
+    return segments
 
 
 def merge_segments(segments: list[Segment]) -> list[Segment]:
@@ -275,27 +407,29 @@ def merge_segments(segments: list[Segment]) -> list[Segment]:
     return result
 
 
+def _split_english(segments: list[Segment], splitter) -> list[Segment]:
+    return [
+        part
+        for seg in segments
+        for part in (splitter(seg.text) if seg.lang == LANG_EN else [seg])
+    ]
+
+
 def route(text: str, voice: RouterVoice) -> list[Segment]:
     text = _MARKDOWN.sub("", text)
     segments = [Segment(LANG_EN, text)]
     if voice.spanish is not None:
-        segments = [
-            part
-            for seg in segments
-            for part in (split_spanish(seg.text) if seg.lang == LANG_EN else [seg])
-        ]
+        segments = _split_english(segments, split_spanish)
+    elif voice.german is not None:
+        segments = _split_english(segments, split_german)
     if voice.japanese is not None:
-        segments = [
-            part
-            for seg in segments
-            for part in (split_japanese(seg.text) if seg.lang == LANG_EN else [seg])
-        ]
+        segments = _split_english(segments, split_japanese)
     return merge_segments(segments)
 
 
 # Sentence ends: Japanese terminators end a sentence at once; ASCII ones only
 # when whitespace follows (keeps 3.5 and «¿Té?» together); newlines always.
-_BOUNDARY = re.compile(r"[。！？]+[」』）)]*|[.!?]+[\"'”’)\]»]*(?=\s)|\n+")
+_BOUNDARY = re.compile(r"[。！？]+[」』）)]*|[.!?]+[\"'”’“)\]»]*(?=\s)|\n+")
 _SOFT_BREAK = re.compile(r"[,;:、]\s*|\s+")
 
 
@@ -657,11 +791,12 @@ def main() -> None:
     )
     for voice in settings.voices:
         _LOGGER.info(
-            "Voice %s: en=%s ja=%s es=%s",
+            "Voice %s: en=%s ja=%s es=%s de=%s",
             voice.name,
             voice.english.name,
             voice.japanese.name if voice.japanese else "-",
             voice.spanish.name if voice.spanish else "-",
+            voice.german.name if voice.german else "-",
         )
     asyncio.run(serve(settings))
 

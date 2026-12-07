@@ -15,6 +15,7 @@ AMY = "en_US-amy-medium"
 RYAN = "en_US-ryan-medium"
 JA = "ja_JP-hi_fi_captain-medium"
 ES = "es_ES-davefx-medium"
+DE = "de_DE-thorsten-high"
 
 OPTIONS = {
     "piper_host": "127.0.0.1",
@@ -24,6 +25,7 @@ OPTIONS = {
     "voices": [
         {"name": "aki", "description": "Aki", "english_voice": AMY, "japanese_voice": JA},
         {"name": "mateo", "description": "Mateo", "english_voice": RYAN, "spanish_voice": ES},
+        {"name": "lukas", "description": "Lukas", "english_voice": RYAN, "german_voice": DE},
     ],
 }
 
@@ -37,6 +39,10 @@ AKI_REPLY = (
 MATEO_REPLY = (
     "«Me gusta el café.» That means: I like coffee. Remember that «gustar» works "
     "differently from 'like' in English. «¿Te gusta el té?» Do you like tea?"
+)
+LUKAS_REPLY = (
+    "«Ich trinke gern Kaffee.» That means: I like to drink coffee. The word «gern» "
+    "turns a verb into something you enjoy. «Trinkst du gern Tee?» Do you like to drink tea?"
 )
 
 
@@ -54,6 +60,7 @@ class RoutingTests(unittest.TestCase):
         self.s = settings()
         self.aki = self.s.voice("aki")
         self.mateo = self.s.voice("mateo")
+        self.lukas = self.s.voice("lukas")
 
     def test_japanese_teacher_reply(self):
         self.assertEqual(
@@ -115,9 +122,85 @@ class RoutingTests(unittest.TestCase):
         # for English (they carry no letters and get merged).
         self.assertEqual(pairs(pt.route("Say «hola»", self.aki)), [("en", "Say «hola»")])
 
+    def test_german_marked(self):
+        self.assertEqual(
+            pairs(pt.route(LUKAS_REPLY, self.lukas)),
+            [
+                ("de", "Ich trinke gern Kaffee."),
+                ("en", "That means: I like to drink coffee. The word"),
+                ("de", "gern"),
+                ("en", "turns a verb into something you enjoy."),
+                ("de", "Trinkst du gern Tee?"),
+                ("en", "Do you like to drink tea?"),
+            ],
+        )
+
+    def test_german_marks_win_over_guessing(self):
+        # With marks present, unmarked German stays English, as with Spanish.
+        self.assertEqual(
+            pairs(pt.route("«Hallo!» Then say danke.", self.lukas)),
+            [("de", "Hallo!"), ("en", "Then say danke.")],
+        )
+
+    def test_german_fallback(self):
+        cases = {
+            "In German, you say Ich liebe dich. It means I love you.": [
+                ("en", "In German, you say"),
+                ("de", "Ich liebe dich."),
+                ("en", "It means I love you."),
+            ],
+            "Guten Morgen! Wie geht es dir heute? That means good morning.": [
+                ("de", "Guten Morgen! Wie geht es dir heute?"),
+                ("en", "That means good morning."),
+            ],
+            "Ich habe einen Hund und eine Katze.": [("de", "Ich habe einen Hund und eine Katze.")],
+            "Er ist im Garten.": [("de", "Er ist im Garten.")],
+            "Ich bin Lehrer.": [("de", "Ich bin Lehrer.")],
+            "Wie geht's? Great question.": [("de", "Wie geht's?"), ("en", "Great question.")],
+            "The word über means over.": [
+                ("en", "The word"),
+                ("de", "über"),
+                ("en", "means over."),
+            ],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(pairs(pt.route(text, self.lukas)), expected)
+
+    def test_german_fallback_leaves_english_alone(self):
+        cases = {
+            "Great job! Let's practice greetings now.": [
+                ("en", "Great job! Let's practice greetings now.")
+            ],
+            "MIT has a German course.": [("en", "MIT has a German course.")],
+            "The word ich in German means I.": [
+                ("en", "The word"),
+                ("de", "ich"),
+                ("en", "in German means I."),
+            ],
+            "Do you know the difference between du and Sie?": [
+                ("en", "Do you know the difference between"),
+                ("de", "du"),
+                ("en", "and"),
+                ("de", "Sie?"),
+            ],
+            "Hallo! I am Lukas, your German teacher.": [
+                ("de", "Hallo!"),
+                ("en", "I am Lukas, your German teacher."),
+            ],
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(pairs(pt.route(text, self.lukas)), expected)
+
+    def test_german_voice_leaves_spanish_to_english(self):
+        # Lukas has no Spanish voice, so ¿ and accents mean nothing to him.
+        self.assertEqual(pairs(pt.route("¿Qué tal? Fine.", self.lukas)), [("en", "¿Qué tal? Fine.")])
+
     def test_voice_languages(self):
         self.assertEqual(self.aki.languages, ["en_US", "ja_JP"])
         self.assertEqual(self.mateo.languages, ["en_US", "es_ES"])
+        self.assertEqual(self.lukas.languages, ["en_US", "de_DE"])
 
     def test_unknown_voice_falls_back_to_first(self):
         self.assertEqual(self.s.voice("nope").name, "aki")
@@ -161,6 +244,12 @@ class SplitterTests(unittest.TestCase):
                 self.stream(text, seed),
                 ["«Hola. ¿Cómo estás?»", "That means hello.", "«Bien.»", "Good."],
             )
+
+    def test_german_closing_quote_ends_sentence(self):
+        self.assertEqual(
+            self.stream("Er sagt „Hallo.“ Then he leaves."),
+            ["Er sagt „Hallo.“", "Then he leaves."],
+        )
 
     def test_decimal_numbers_stay_together(self):
         self.assertEqual(self.stream("It costs 3.50 euros. Okay."), ["It costs 3.50 euros.", "Okay."])
@@ -284,8 +373,9 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         tts = info["tts"][0]
         self.assertEqual(tts["name"], "polyglot")
         self.assertTrue(tts["supports_synthesize_streaming"])
-        self.assertEqual([v["name"] for v in tts["voices"]], ["aki", "mateo"])
+        self.assertEqual([v["name"] for v in tts["voices"]], ["aki", "mateo", "lukas"])
         self.assertEqual(tts["voices"][0]["languages"], ["en_US", "ja_JP"])
+        self.assertEqual(tts["voices"][2]["languages"], ["en_US", "de_DE"])
         for key in ("attribution", "installed", "description", "version"):
             self.assertIn(key, tts)
             self.assertIn(key, tts["voices"][0])
@@ -348,6 +438,36 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_streaming_german(self):
+        reader, writer = await self.connect()
+        await pt.write_event(writer, pt.Event("synthesize-start", {"voice": {"name": "lukas"}}))
+        rng = random.Random(11)
+        i = 0
+        while i < len(LUKAS_REPLY):
+            n = rng.randint(1, 6)
+            await pt.write_event(writer, pt.Event("synthesize-chunk", {"text": LUKAS_REPLY[i : i + n]}))
+            i += n
+        await pt.write_event(writer, pt.Event("synthesize-stop"))
+        events = await self.collect(reader, "synthesize-stopped")
+        writer.close()
+
+        types = [e.type for e in events]
+        self.assertEqual(types.count("audio-start"), 5)  # one per sentence
+        self.assertEqual(
+            sorted(self.piper.requests),
+            sorted(
+                [
+                    (DE, "Ich trinke gern Kaffee."),
+                    (RYAN, "That means: I like to drink coffee."),
+                    (RYAN, "The word"),
+                    (DE, "gern"),
+                    (RYAN, "turns a verb into something you enjoy."),
+                    (DE, "Trinkst du gern Tee?"),
+                    (RYAN, "Do you like to drink tea?"),
+                ]
+            ),
+        )
+
     async def test_failed_voice_still_finishes(self):
         self.piper.fail.add(JA)
         reader, writer = await self.connect()
@@ -392,10 +512,28 @@ class OptionsTests(unittest.TestCase):
         text = (Path(__file__).resolve().parents[1] / "polyglot_tts" / "config.yaml").read_text()
         self.assertIn("japanese_voice: ja_JP-hi_fi_captain-medium", text)
         self.assertIn("spanish_voice: es_ES-davefx-medium", text)
+        self.assertIn("german_voice: de_DE-thorsten-medium", text)
+        self.assertIn("german_voice: str?", text)
+        self.assertIn(f'version: "{pt.__version__}"', text)
 
     def test_missing_english_voice_rejected(self):
         with self.assertRaises(ValueError):
             pt.settings_from_options({"voices": [{"name": "x", "japanese_voice": JA}]})
+
+    def test_spanish_and_german_together_rejected(self):
+        with self.assertRaises(ValueError):
+            pt.settings_from_options(
+                {"voices": [{"name": "x", "english_voice": AMY, "spanish_voice": ES, "german_voice": DE}]}
+            )
+
+    def test_german_with_japanese_allowed(self):
+        s = pt.settings_from_options(
+            {"voices": [{"name": "x", "english_voice": AMY, "japanese_voice": JA, "german_voice": DE}]}
+        )
+        self.assertEqual(
+            pairs(pt.route("«Danke!» おはよう。 Okay.", s.voices[0])),
+            [("de", "Danke!"), ("ja", "おはよう。"), ("en", "Okay.")],
+        )
 
     def test_speaker_parsing(self):
         s = pt.settings_from_options(
@@ -403,6 +541,11 @@ class OptionsTests(unittest.TestCase):
         )
         self.assertEqual(s.voices[0].english.speaker, 3)
         self.assertIsNone(s.voices[0].spanish.speaker)
+        s = pt.settings_from_options(
+            {"voices": [{"name": "y", "english_voice": AMY, "german_voice": "de_DE-mls-medium", "german_speaker": 7}]}
+        )
+        self.assertEqual(s.voices[0].german.speaker, 7)
+        self.assertEqual(s.voices[0].voice_for("de").name, "de_DE-mls-medium")
 
 
 if __name__ == "__main__":

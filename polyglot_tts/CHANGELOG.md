@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0 (2026-12-07)
+
+- German: a voice can now pair its English voice with a `german_voice` (and
+  optional `german_speaker`). The agent marks German with « », as for Spanish.
+- Unmarked German is guessed per word from umlauts, ß and common German
+  words, plus the small words and nouns next to them, so a forgotten mark no
+  longer sends a German sentence to the English voice.
+- A voice with both a `spanish_voice` and a `german_voice` is rejected at
+  start, because « » can only mean one language.
+- New default voice `lukas`: `en_US-ryan-medium` + `de_DE-thorsten-medium`.
+  Existing installs keep their voice list; add `lukas` under Configuration.
+- A German closing quote (“) after a sentence end now ends the sentence when
+  streaming.
+
 ## 1.0.0 (2026-12-07)
 
 First stable release.
