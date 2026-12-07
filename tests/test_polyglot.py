@@ -3,8 +3,12 @@ Wyoming conversation with a mock Piper server."""
 
 import array
 import asyncio
+import json
 import random
+import signal
+import socket
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -504,6 +508,37 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         await pt.write_event(writer, pt.Event("describe"))
         await self.collect(reader, "info")
         writer.close()
+
+
+class ShutdownTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipIf(sys.platform == "win32", "needs POSIX signals")
+    async def test_sigterm_exits_cleanly(self):
+        # Supervisor stops the app with SIGTERM, possibly while Home Assistant
+        # still holds a connection open; the router must exit with code 0.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+            json.dump(dict(OPTIONS, piper_port=9, port=port), handle)
+        self.addCleanup(Path(handle.name).unlink)
+        script = Path(__file__).resolve().parents[1] / "polyglot_tts" / "polyglot_tts.py"
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, str(script), "--options", handle.name, stderr=asyncio.subprocess.PIPE
+        )
+        log = ""
+        while "Ready" not in log:
+            line = await asyncio.wait_for(proc.stderr.readline(), 10)
+            self.assertTrue(line, "router exited before it was ready")
+            log += line.decode()
+
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await asyncio.sleep(0.2)  # let the router register the idle connection
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(await asyncio.wait_for(proc.wait(), 10), 0)
+        self.assertEqual(await asyncio.wait_for(reader.read(), 5), b"")  # closed by the router
+        writer.close()
+        log += (await proc.stderr.read()).decode()
+        self.assertIn("Stopped", log)
 
 
 class OptionsTests(unittest.TestCase):

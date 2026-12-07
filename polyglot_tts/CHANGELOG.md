@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1 (2026-12-07)
+
+- Stops cleanly on SIGTERM: the app closes its port and any open
+  connections and exits with code 0, so Supervisor no longer warns that it
+  "did not handle SIGTERM" when the app stops, restarts or updates.
+
 ## 1.1.0 (2026-12-07)
 
 - German: a voice can now pair its English voice with a `german_voice` (and

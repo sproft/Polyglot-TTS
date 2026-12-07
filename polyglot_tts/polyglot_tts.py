@@ -24,10 +24,11 @@ import asyncio
 import json
 import logging
 import re
+import signal
 import sys
 from dataclasses import dataclass, field
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 _LOGGER = logging.getLogger("polyglot_tts")
 
@@ -39,6 +40,7 @@ OUTPUT_FORMAT = (22050, 2, 1)
 PIPER_CONNECT_TIMEOUT = 10.0
 PIPER_EVENT_TIMEOUT = 60.0
 MAX_STREAM_BUFFER = 300  # characters; flush long run-on text at a soft break
+SHUTDOWN_TIMEOUT = 3.0  # seconds open connections get to close on stop
 
 LANG_EN = "en"
 LANG_JA = "ja"
@@ -761,19 +763,44 @@ class ClientHandler:
 
 
 async def serve(settings: Settings) -> None:
+    clients: set[asyncio.StreamWriter] = set()
+
     async def on_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await ClientHandler(settings, reader, writer).run()
+        clients.add(writer)
+        try:
+            await ClientHandler(settings, reader, writer).run()
+        finally:
+            clients.discard(writer)
 
     try:
         # All interfaces, IPv4 and IPv6 (the Supervisor network has both).
         server = await asyncio.start_server(on_client, host=None, port=settings.port, limit=1 << 20)
     except OSError:
         server = await asyncio.start_server(on_client, host="0.0.0.0", port=settings.port, limit=1 << 20)
+
+    # Supervisor stops the app with SIGTERM. Stop listening, close open
+    # connections and return, so the process exits with code 0.
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except (NotImplementedError, RuntimeError):
+            pass  # no signal handlers on Windows or outside the main thread
+
     _LOGGER.info(
         "Ready on port %s, using Piper at %s:%s", settings.port, settings.piper_host, settings.piper_port
     )
-    async with server:
-        await server.serve_forever()
+    await stop.wait()
+    _LOGGER.info("Stopping")
+    server.close()
+    for writer in list(clients):
+        writer.close()
+    try:
+        await asyncio.wait_for(server.wait_closed(), SHUTDOWN_TIMEOUT)
+    except asyncio.TimeoutError:
+        pass  # a synthesis still running is cancelled when the loop ends
+    _LOGGER.info("Stopped")
 
 
 def main() -> None:

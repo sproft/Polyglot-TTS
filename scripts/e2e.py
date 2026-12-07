@@ -90,8 +90,9 @@ async def main():
         print("german events:", {t: types.count(t) for t in dict.fromkeys(types)})
     writer.close()
 
-    proc.terminate()
+    proc.terminate()  # SIGTERM, as Supervisor sends when it stops the app
     rest = (await proc.stderr.read()).decode()
+    print("exit code:", await proc.wait())
     print("router log:")
     print("".join(log) + rest)
     piper.close()
