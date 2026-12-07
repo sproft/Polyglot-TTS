@@ -50,4 +50,9 @@ costs no extra memory when another pipeline already uses it.
    voice system uses these marks to switch to a German voice, so never put
    English inside them."
 
+Home Assistant reads the voice list when the Wyoming Protocol entry loads.
+After you add or rename a voice, restart the app, then reload the entry
+(Settings > Devices & services > Wyoming Protocol > Polyglot TTS > Reload)
+so the new voice shows up in the pipeline settings.
+
 Streaming is supported, so replies start playing after the first sentence.

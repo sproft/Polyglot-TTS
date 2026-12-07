@@ -10,7 +10,9 @@
 - A voice with both a `spanish_voice` and a `german_voice` is rejected at
   start, because « » can only mean one language.
 - New default voice `lukas`: `en_US-ryan-medium` + `de_DE-thorsten-medium`.
-  Existing installs keep their voice list; add `lukas` under Configuration.
+  Existing installs keep their voice list: add `lukas` under Configuration,
+  restart the app, and reload the Wyoming Protocol entry so Home Assistant
+  lists the new voice.
 - A German closing quote (“) after a sentence end now ends the sentence when
   streaming.
 
