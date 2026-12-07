@@ -28,7 +28,7 @@ import signal
 import sys
 from dataclasses import dataclass, field
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 _LOGGER = logging.getLogger("polyglot_tts")
 
@@ -631,6 +631,19 @@ async def piper_synthesize(
             pass
 
 
+def request_order(voices: list[str]) -> list[int]:
+    """Order request indices so each voice's requests come back to back,
+    voices in order of first use.
+
+    The Piper app keeps 1 voice in memory and loads another whenever a
+    request names a different voice (about 1 s on a small PC), so this costs
+    1 load per voice instead of 1 per language switch."""
+    groups: dict[str, list[int]] = {}
+    for index, name in enumerate(voices):
+        groups.setdefault(name, []).append(index)
+    return [index for indices in groups.values() for index in indices]
+
+
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
@@ -681,6 +694,8 @@ class ClientHandler:
         self.streaming = False
         self.stream_voice: RouterVoice | None = None
         self.splitter = SentenceSplitter()
+        self.queue: asyncio.Queue[str | None] | None = None
+        self.worker: asyncio.Task | None = None
 
     async def run(self) -> None:
         try:
@@ -694,6 +709,8 @@ class ClientHandler:
         except Exception:  # keep the server alive for the next client
             _LOGGER.exception("Error while handling a client")
         finally:
+            if self.worker is not None:
+                self.worker.cancel()
             self.writer.close()
             try:
                 await self.writer.wait_closed()
@@ -707,59 +724,101 @@ class ClientHandler:
             if self.streaming:
                 return  # compatibility copy of text that is already streaming
             voice = self.settings.voice((event.data.get("voice") or {}).get("name"))
-            await self.synthesize(event.data.get("text") or "", voice)
+            await self.synthesize([event.data.get("text") or ""], voice)
         elif event.type == "synthesize-start":
+            if self.worker is not None:
+                self.worker.cancel()
             self.streaming = True
             self.stream_voice = self.settings.voice((event.data.get("voice") or {}).get("name"))
             self.splitter = SentenceSplitter()
+            self.queue = asyncio.Queue()
+            self.worker = asyncio.create_task(self.stream_worker(self.queue, self.stream_voice))
         elif event.type == "synthesize-chunk":
-            if self.streaming and self.stream_voice is not None:
+            if self.streaming and self.queue is not None:
                 for sentence in self.splitter.add(event.data.get("text") or ""):
-                    await self.synthesize(sentence, self.stream_voice)
+                    self.queue.put_nowait(sentence)
         elif event.type == "synthesize-stop":
-            if self.streaming and self.stream_voice is not None:
+            if self.streaming and self.queue is not None and self.worker is not None:
                 rest = self.splitter.finish()
                 if rest.strip():
-                    await self.synthesize(rest, self.stream_voice)
+                    self.queue.put_nowait(rest)
+                self.queue.put_nowait(None)
+                worker, self.worker, self.queue = self.worker, None, None
+                await worker
             self.streaming = False
             await write_event(self.writer, Event("synthesize-stopped"))
 
-    async def synthesize(self, text: str, voice: RouterVoice) -> None:
-        segments = route(text, voice)
-        if not segments:
+    async def stream_worker(self, queue: asyncio.Queue[str | None], voice: RouterVoice) -> None:
+        """Speak streamed sentences in batches: every sentence that has
+        arrived while the previous batch was spoken goes into the next one."""
+        done = False
+        while not done:
+            batch = [await queue.get()]
+            while not queue.empty():
+                batch.append(queue.get_nowait())
+            if None in batch:  # synthesize-stop
+                done = True
+                batch = batch[: batch.index(None)]
+            if batch:
+                await self.synthesize([text for text in batch if text is not None], voice)
+
+    async def synthesize(self, texts: list[str], voice: RouterVoice) -> None:
+        """Speak each text as its own audio stream, in order.
+
+        Piper is asked for all parts in one voice before the next voice,
+        starting with the voice of the first part, and every part is written
+        out as soon as its turn comes."""
+        units = [segments for segments in (route(text, voice) for text in texts) if segments]
+        if not units:
             return
-        _LOGGER.info(
-            "[%s] %s", voice.name, " | ".join(f"{seg.lang}: {seg.text}" for seg in segments)
-        )
-        # Start every Piper request at once; audio is written back in order.
-        tasks = [
-            asyncio.create_task(piper_synthesize(self.settings, seg.text, voice.voice_for(seg.lang)))
-            for seg in segments
-        ]
-        out = AudioOut(self.writer, OUTPUT_FORMAT)
-        previous: str | None = None
-        try:
-            for seg, task in zip(segments, tasks):
-                try:
-                    fmt, pcm = await task
-                except Exception as err:  # noqa: BLE001 - log and keep speaking
+        for segments in units:
+            _LOGGER.info(
+                "[%s] %s", voice.name, " | ".join(f"{seg.lang}: {seg.text}" for seg in segments)
+            )
+        play = [(u, s) for u, segments in enumerate(units) for s in range(len(segments))]
+        refs = {key: voice.voice_for(units[key[0]][key[1]].lang) for key in play}
+        order = [play[i] for i in request_order([refs[key].name for key in play])]
+
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        outs = [AudioOut(self.writer, OUTPUT_FORMAT) for _ in units]
+        previous: list[str | None] = [None] * len(units)
+        results: dict[tuple[int, int], tuple[tuple[int, int, int], bytes] | Exception] = {}
+        next_play = 0
+        for key in order:
+            part = units[key[0]][key[1]]
+            try:
+                results[key] = await piper_synthesize(self.settings, part.text, refs[key])
+            except Exception as err:  # noqa: BLE001 - log and keep speaking
+                results[key] = err
+            # Write out every part whose turn has come.
+            while next_play < len(play) and play[next_play] in results:
+                u, s = play[next_play]
+                part, result = units[u][s], results.pop((u, s))
+                if isinstance(result, Exception):
                     _LOGGER.warning(
                         "Piper failed on %s segment %r (%s): %s",
-                        seg.lang,
-                        seg.text,
-                        voice.voice_for(seg.lang).name,
-                        err,
+                        part.lang,
+                        part.text,
+                        refs[(u, s)].name,
+                        result,
                     )
-                    continue
-                if previous is not None and previous != seg.lang:
-                    await out.silence(self.settings.gap_ms)
-                await out.add(fmt, pcm)
-                previous = seg.lang
-            await out.finish()
-        finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
+                else:
+                    if previous[u] is not None and previous[u] != part.lang:
+                        await outs[u].silence(self.settings.gap_ms)
+                    await outs[u].add(*result)
+                    previous[u] = part.lang
+                if s == len(units[u]) - 1:
+                    await outs[u].finish()
+                next_play += 1
+        switches = sum(refs[a].name != refs[b].name for a, b in zip(order, order[1:]))
+        _LOGGER.info(
+            "[%s] %d parts, voice switches: %d, %.1f s",
+            voice.name,
+            len(play),
+            switches,
+            loop.time() - started,
+        )
 
 
 async def serve(settings: Settings) -> None:

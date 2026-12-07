@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.2 (2026-12-07)
+
+- Fewer voice loads in Piper. The Piper app keeps 1 voice in memory and loads
+  another whenever a request names a different voice, about 1 s each on a
+  small PC. The router now asks for all parts in one voice before it
+  switches, across every streamed sentence that has arrived, and still plays
+  them in order. A typical teacher reply needs about 2 voice loads instead of
+  1 per language change.
+- Logs 1 line per batch with its parts, voice switches and time.
+
 ## 1.1.1 (2026-12-07)
 
 - Stops cleanly on SIGTERM: the app closes its port and any open

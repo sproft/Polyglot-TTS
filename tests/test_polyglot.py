@@ -20,6 +20,8 @@ RYAN = "en_US-ryan-medium"
 JA = "ja_JP-hi_fi_captain-medium"
 ES = "es_ES-davefx-medium"
 DE = "de_DE-thorsten-high"
+# The mock Piper answers with a constant tone at a level that tells the voice.
+AMPS = {AMY: 1000, RYAN: 1100, JA: 2000, ES: 3000, DE: 4000}
 
 OPTIONS = {
     "piper_host": "127.0.0.1",
@@ -57,6 +59,64 @@ def settings(**overrides):
 
 def pairs(segments):
     return [(s.lang, s.text) for s in segments]
+
+
+class Sink:
+    """Stands in for a StreamWriter and keeps what is written."""
+
+    def __init__(self):
+        self.buf = b""
+
+    def write(self, data):
+        self.buf += data
+
+    async def drain(self):
+        pass
+
+
+async def parse_events(data):
+    reader = asyncio.StreamReader()
+    reader.feed_data(data)
+    reader.feed_eof()
+    events = []
+    while (event := await pt.read_event(reader)) is not None:
+        events.append(event)
+    return events
+
+
+def audio_streams(events):
+    """The audio chunks of each audio-start ... audio-stop stream, in order."""
+    streams, current = [], None
+    for event in events:
+        if event.type == "audio-start":
+            current = []
+        elif event.type == "audio-chunk":
+            current.append(event)
+        elif event.type == "audio-stop":
+            streams.append(current)
+            current = None
+    return streams
+
+
+def levels(chunks):
+    """The tone levels heard in order (0 is a pause), from audio chunks."""
+    samples = array.array("h")
+    for event in chunks:
+        if event.type == "audio-chunk":
+            samples.frombytes(event.payload)
+    out = []
+    for value in samples:
+        if not out or out[-1] != value:
+            out.append(value)
+    return out
+
+
+class RequestOrderTests(unittest.TestCase):
+    def test_groups_voices_in_order_of_first_use(self):
+        self.assertEqual(pt.request_order(["en", "de", "en", "de", "en"]), [0, 2, 4, 1, 3])
+        self.assertEqual(pt.request_order(["de", "en", "en", "de"]), [0, 3, 1, 2])
+        self.assertEqual(pt.request_order(["en", "en"]), [0, 1])
+        self.assertEqual(pt.request_order([]), [])
 
 
 class RoutingTests(unittest.TestCase):
@@ -330,7 +390,7 @@ class MockPiper:
             else:
                 rate = self.rate(voice)
                 frames = rate * len(text) // 50  # 20 ms per character
-                pcm = array.array("h", [1000] * frames).tobytes()
+                pcm = array.array("h", [AMPS.get(voice, 1000)] * frames).tobytes()
                 fmt = {"rate": rate, "width": 2, "channels": 1}
                 await pt.write_event(writer, pt.Event("audio-start", dict(fmt)))
                 for i in range(0, len(pcm), 4096):
@@ -470,6 +530,73 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                     (RYAN, "Do you like to drink tea?"),
                 ]
             ),
+        )
+        # However the sentences were batched, they play in the original order.
+        self.assertEqual(
+            [levels(chunks) for chunks in audio_streams(events)],
+            [
+                [AMPS[DE]],
+                [AMPS[RYAN]],
+                [AMPS[RYAN], 0, AMPS[DE], 0, AMPS[RYAN]],
+                [AMPS[DE]],
+                [AMPS[RYAN]],
+            ],
+        )
+
+    async def test_requests_grouped_by_voice(self):
+        text = "«Hola» means hello, and «adiós» means goodbye."
+        reader, writer = await self.connect()
+        await pt.write_event(writer, pt.Event("synthesize", {"text": text, "voice": {"name": "mateo"}}))
+        events = await self.collect(reader, "audio-stop")
+        writer.close()
+        # Piper keeps 1 voice loaded, so both Spanish parts are requested first ...
+        self.assertEqual(
+            self.piper.requests,
+            [(ES, "Hola"), (ES, "adiós"), (RYAN, "means hello, and"), (RYAN, "means goodbye.")],
+        )
+        # ... and the audio still plays in the original order, pausing at each switch.
+        self.assertEqual(
+            levels(events), [AMPS[ES], 0, AMPS[RYAN], 0, AMPS[ES], 0, AMPS[RYAN]]
+        )
+
+    async def test_batch_groups_across_sentences(self):
+        # A batch is every streamed sentence that arrived while the last one was
+        # spoken; each voice is requested once for the whole batch.
+        sink = Sink()
+        handler = pt.ClientHandler(self.s, None, sink)
+        sentences = [
+            "«Ich trinke gern Kaffee.»",
+            "That means: I like to drink coffee.",
+            "The word «gern» turns a verb into something you enjoy.",
+            "«Trinkst du gern Tee?»",
+            "Do you like to drink tea?",
+        ]
+        with self.assertLogs("polyglot_tts", level="INFO") as logs:
+            await handler.synthesize(sentences, self.s.voice("lukas"))
+        self.assertEqual(
+            self.piper.requests,
+            [
+                (DE, "Ich trinke gern Kaffee."),
+                (DE, "gern"),
+                (DE, "Trinkst du gern Tee?"),
+                (RYAN, "That means: I like to drink coffee."),
+                (RYAN, "The word"),
+                (RYAN, "turns a verb into something you enjoy."),
+                (RYAN, "Do you like to drink tea?"),
+            ],
+        )
+        self.assertTrue(any("7 parts, voice switches: 1" in line for line in logs.output))
+        # Each sentence is still its own audio stream, in the original order.
+        streams = audio_streams(await parse_events(sink.buf))
+        self.assertEqual(
+            [levels(chunks) for chunks in streams],
+            [
+                [AMPS[DE]],
+                [AMPS[RYAN]],
+                [AMPS[RYAN], 0, AMPS[DE], 0, AMPS[RYAN]],
+                [AMPS[DE]],
+                [AMPS[RYAN]],
+            ],
         )
 
     async def test_failed_voice_still_finishes(self):

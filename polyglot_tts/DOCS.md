@@ -56,3 +56,9 @@ After you add or rename a voice, restart the app, then reload the entry
 so the new voice shows up in the pipeline settings.
 
 Streaming is supported, so replies start playing after the first sentence.
+
+The Piper app keeps 1 voice in memory and loads another whenever the voice
+changes, which takes about 1 s on a small PC. Polyglot TTS therefore asks
+Piper for all parts in one voice before it switches to the other, across every
+sentence that has arrived, and still plays the parts in their original order.
+Each batch is logged with its number of parts, voice switches and time.
