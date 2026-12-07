@@ -1,0 +1,26 @@
+# Polyglot TTS for Home Assistant
+
+A Home Assistant app repository with one app, **Polyglot TTS**: a Wyoming
+text-to-speech router for language-teacher assistants. It splits mixed
+English/Japanese and English/Spanish replies into language runs, has the Piper
+app speak each run with a native voice, and returns one audio stream.
+
+Without it, a single Piper voice reads Japanese as "Japanese letter" /
+"Chinese letter" and Spanish with English pronunciation.
+
+## Install
+
+1. Settings > Apps > App store > Repositories: add
+   `https://github.com/sproft/Polyglot-TTS`.
+2. Install **Polyglot TTS** and start it.
+3. Add the Wyoming Protocol integration with the app's hostname and port
+   `10210`, then pick `tts.polyglot` in an Assist pipeline.
+
+Details are in [polyglot_tts/DOCS.md](polyglot_tts/DOCS.md).
+
+## Development
+
+Standard-library Python only. Run the tests with:
+
+    python3 -m unittest tests.test_polyglot -v
+    python3 scripts/e2e.py

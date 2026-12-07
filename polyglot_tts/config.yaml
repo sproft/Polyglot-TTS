@@ -1,0 +1,45 @@
+name: Polyglot TTS
+version: "0.1.0"
+slug: polyglot_tts
+url: https://github.com/sproft/Polyglot-TTS
+description: >-
+  Wyoming text-to-speech router that speaks mixed English/Japanese and
+  English/Spanish replies with a matching Piper voice per language.
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+ports:
+  10210/tcp: null
+ports_description:
+  10210/tcp: Wyoming protocol (publish only if Home Assistant runs elsewhere)
+watchdog: tcp://[HOST]:[PORT:10210]
+options:
+  piper_host: core-piper
+  piper_port: 10200
+  gap_ms: 120
+  debug_logging: false
+  voices:
+    - name: aki
+      description: "Aki-Sensei: English + Japanese"
+      english_voice: en_US-amy-medium
+      japanese_voice: ja_JP-hi_fi_captain-medium
+    - name: mateo
+      description: "Mateo: English + Spanish"
+      english_voice: en_US-ryan-medium
+      spanish_voice: es_ES-davefx-medium
+schema:
+  piper_host: str
+  piper_port: port
+  gap_ms: int(0,2000)
+  debug_logging: bool
+  voices:
+    - name: match(^[a-z0-9_-]+$)
+      description: str?
+      english_voice: str
+      english_speaker: int?
+      japanese_voice: str?
+      japanese_speaker: int?
+      spanish_voice: str?
+      spanish_speaker: int?
